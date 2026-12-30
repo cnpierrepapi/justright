@@ -54,8 +54,22 @@ jobs:
       - name: Answer an agent
         working-directory: ${{ runner.temp }}/new machine
         run: |
-          echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python justright.pyz serve --lazy | python -c "import json,sys; t=json.loads(sys.stdin.readline())['result']['tools']; print(len(t),'tools'); assert len(t)==18"
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python justright.pyz serve --lazy | python -c "import json,sys; t=json.loads(sys.stdin.readline())['result']['tools']; print(len(t),'tools'); assert len(t)==24"
           python justright.pyz connect
+      - name: Leave it running and share it
+        working-directory: ${{ runner.temp }}/new machine
+        run: |
+          python justright.pyz start
+          python justright.pyz where ETH long 5000
+          python justright.pyz qwap
+          python justright.pyz qwap_route USDC QMS 100
+          python justright.pyz watch qwap_gap below=-0.45 coin=QMS
+          python justright.pyz alerts
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do python justright.pyz past depth ETH && break; sleep 10; done
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"qwap","arguments":{}}}' | python justright.pyz | python -c "import json,sys; r=json.loads(sys.stdin.readline())['result']; print(r['structuredContent']['answer']); assert not r['isError']"
+          python justright.pyz status
+          python justright.pyz stop
+          cat ~/.justright/run.log
       - name: Claude Code installed but not signed in
         working-directory: ${{ runner.temp }}/new machine
         run: |

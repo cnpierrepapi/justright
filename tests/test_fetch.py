@@ -105,3 +105,37 @@ def test_a_budget_waits_instead_of_being_refused(tmp_path):
 def test_refused_by_a_budget_server_then_let_in(tmp_path):
     f = Fetcher({"a.com"}, tmp_path, wire=Wire(HttpError(429), HttpError(429), {"ok": 1}), sleep=lambda s: f.spent.get("a.com", []) and f.spent["a.com"].clear(), budget={"a.com": (10, lambda b: 1)})
     assert f.get("https://a.com/x").ok
+
+
+def test_a_stream_is_read_whole_and_never_hangs(monkeypatch):
+    import socket, struct
+    from justright import fetch as F
+    J = lambda **k: json.dumps(k).encode()
+
+    def frame(b, kind=1, last=True):
+        n = len(b)
+        return bytes([(0x80 if last else 0) | kind]) + (bytes([n]) if n < 126 else b"\x7e" + struct.pack(">H", n)) + b
+    big = J(id="b", event="request", pad="x" * 300)
+    data = b"HTTP/1.1 101 Switching Protocols\r\na: b\r\n\r\n" + frame(b"hi", 9) + frame(J(event="hello")) + frame(big[:200], 1, False) + frame(big[200:], 0) + frame(J(id="a", event="request"))
+
+    class Sock:
+        def __init__(self): self.d, self.sent = data, b""
+        def settimeout(self, t): pass
+        def sendall(self, b): self.sent += b
+        def recv(self, n):
+            b, self.d = self.d[:7], self.d[7:]          # arrives in crumbs, then the other side goes quiet
+            if not b: raise TimeoutError
+            return b
+        def close(self): self.closed = True
+    s = Sock()
+    monkeypatch.setattr(F.socket, "create_connection", lambda *a: None)
+    w = F.Wire()
+    w.ctx = type("C", (), dict(wrap_socket=staticmethod(lambda *a, **k: s)))
+    f = F.Fetcher({"x.com"}, wire=w)
+    at, got = f.stream("https://x.com/s", [dict(id="a"), dict(id="b")], lambda d: d.get("event") == "request", 5)
+    assert [d["id"] for d in got] == ["b", "a"] and s.closed and s.sent.startswith(b"GET /s HTTP/1.1") and len(f.log) == 2
+    with pytest.raises(F.Blocked):
+        f.stream("https://evil.com/s", [], bool, 1)
+    s.d = b"HTTP/1.1 403 Forbidden\r\n\r\n"
+    with pytest.raises(ConnectionError):
+        f.stream("https://x.com/s", [], bool, 1)

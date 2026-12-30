@@ -7,13 +7,14 @@ import re, time
 
 HL = "https://api.hyperliquid.xyz/info"
 
-# Taker fees in hundredths of a percent, entry level. ok=True: read from the venue's own page or API on 29 Dec 2026.
+# Taker fees in hundredths of a percent, entry level. ok=True: read from the venue's own page or API on 29 or 30 Dec 2026.
+# Orderly's depends on which app you trade through, so it stays unconfirmed.
 FEES = {
-    "Hyperliquid": (4.5, True), "Hyperliquid trade.xyz": (0.9, True), "Hyperliquid entropy.io": (0.9, True), "Hyperliquid paragon": (0.9, True), "Binance": (5.0, False), "Bybit": (5.5, True), "OKX": (5.0, False), "Bitget": (6.0, True), "Gate": (7.5, True), "KuCoin": (6.0, True),
-    "Kraken Futures": (5.0, True), "dYdX": (5.0, True), "Lighter": (0.0, True), "Aster": (4.0, True), "Paradex": (2.0, True), "Extended": (3.5, True), "Pacifica": (4.0, True), "Backpack": (5.0, True), "Orderly": (6.0, False),
-    "Binance spot": (10.0, False), "Coinbase spot": (60.0, False), "Kraken spot": (40.0, False), "OKX spot": (10.0, False), "Bybit spot": (10.0, True), "KuCoin spot": (10.0, True), "Gate spot": (20.0, True), "Bitget spot": (20.0, True), "MEXC spot": (5.0, True),
+    "Hyperliquid": (4.5, True), "Hyperliquid trade.xyz": (0.9, True), "Hyperliquid entropy.io": (0.9, True), "Hyperliquid paragon": (0.9, True), "Binance": (5.0, True), "Bybit": (5.5, True), "OKX": (5.0, True), "Bitget": (6.0, True), "Gate": (7.5, True), "KuCoin": (6.0, True),
+    "Kraken Futures": (5.0, True), "dYdX": (5.0, True), "Lighter": (0.0, True), "Aster": (4.0, True), "Paradex": (2.0, True), "Extended": (3.5, True), "Pacifica": (4.0, True), "Backpack": (5.0, True), "Orderly": (6.0, False), "GMX": (6.0, True),
+    "Binance spot": (10.0, True), "Coinbase spot": (60.0, True), "Kraken spot": (80.0, True), "OKX spot": (10.0, True), "Bybit spot": (10.0, True), "KuCoin spot": (10.0, True), "Gate spot": (20.0, True), "Bitget spot": (20.0, True), "MEXC spot": (5.0, True),
 }
-ONCHAIN = {"Hyperliquid", "Hyperliquid trade.xyz", "Hyperliquid entropy.io", "Hyperliquid paragon", "dYdX", "Lighter", "Aster", "Paradex", "Extended", "Pacifica", "Orderly"}       # you keep your own keys
+ONCHAIN = {"Hyperliquid", "Hyperliquid trade.xyz", "Hyperliquid entropy.io", "Hyperliquid paragon", "dYdX", "Lighter", "Aster", "Paradex", "Extended", "Pacifica", "Orderly", "GMX"}       # you keep your own keys
 
 ALIAS = {"XBT": "BTC", "XDG": "DOGE", "RNDR": "RENDER", "MATIC": "POL", "XAU": "GOLD", "XAG": "SILVER", "BEAMX": "BEAM", "TONCOIN": "TON", "GOOG": "GOOGL", "WBTC": "BTC*", "STETH": "ETH*"}
 _PRE = re.compile(r"^(1000000|100000|10000|1000|1M)(?=[A-Z])")
@@ -194,6 +195,43 @@ def p_pacifica(d):
         yield _perp("Pacifica", x["symbol"], x["mark"], x["next_funding"], 1, x["oracle"], num(x["open_interest"], 0) * num(x["mark"], 0), x["volume_24h"], k=True)
 
 
+GMX = "https://arbitrum-api.gmxinfra.io/"
+GMX_VOLUME = "https://gmx.squids.live/gmx-synthetics-arbitrum:prod/api/graphql"
+_ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
+
+
+def gmx_volume():
+    """Asks for the last 24 hours, starting on a whole hour so the same question is sent all hour."""
+    return GMX_VOLUME, {"query": "{ positionsVolume(where:{timestamp:%d}){ market volume } }" % (int(time.time() // 3600) * 3600 - 86400)}
+
+
+def p_gmx(d):
+    """GMX has no order book: a pool takes the other side at the outside price. Longs and shorts each pay their own rate here, borrowing included."""
+    px = {x["tokenAddress"].lower(): (int(x["minPrice"]), int(x["maxPrice"])) for x in d[1]}
+    dec = {x["address"].lower(): int(x["decimals"]) for x in d[2]["tokens"]}
+    try:
+        vol = {x["market"].lower(): int(x["volume"]) / 1e30 for x in d[3]["data"]["positionsVolume"]}
+    except (TypeError, KeyError, ValueError, IndexError):
+        vol = None
+    best, sums = {}, {}
+    for m in d[0]["markets"]:
+        sym, t = str(m["name"]).split("/")[0], [str(m[k]).lower() for k in ("indexToken", "longToken", "shortToken")]
+        if not m["isListed"] or str(m["name"]).startswith("SWAP-ONLY") or any(a not in px for a in t) or t[0] not in dec or not _ADDR.fullmatch(str(m["marketToken"])):
+            continue
+        free = tuple(int(m["availableLiquidity" + k]) / 1e30 for k in ("Long", "Short"))
+        s = sums.setdefault(sym, [0.0, 0.0])
+        s[0] += (int(m["openInterestLong"]) + int(m["openInterestShort"])) / 1e30
+        s[1] += (vol or {}).get(m["marketToken"].lower(), 0)
+        if sym not in best or sum(free) > sum(best[sym][1]):
+            best[sym] = m, free, t
+    for sym, (m, free, t) in best.items():
+        p = sum(px[t[0]]) / 2 / 10 ** (30 - dec[t[0]])
+        r = _perp("GMX", sym, p, int(m["netRateLong"]) / 1e30 / 8760, 1, p, sums[sym][0], sums[sym][1] if vol is not None else None)
+        if r:
+            r.update(short_pays=int(m["netRateShort"]) / 1e30 * 100, gmx=dict(market=m["marketToken"].lower(), prices=[v for a in t for v in px[a]], free=free))
+            yield r
+
+
 def p_orderly(d):
     for x in d[0]["data"]["rows"]:
         if x["status"] == "ACTIVE" if "status" in x else True:
@@ -265,9 +303,15 @@ PERP = {
     "Pacifica": (["https://api.pacifica.fi/api/v1/info/prices"], p_pacifica),
     "Backpack": (["https://api.backpack.exchange/api/v1/markPrices", "https://api.backpack.exchange/api/v1/tickers", "https://api.backpack.exchange/api/v1/openInterest"], p_backpack),
     "Orderly": (["https://api.orderly.org/v1/public/futures"], p_orderly),
+    "GMX": ([GMX + "markets/info", GMX + "prices/tickers", GMX + "tokens", gmx_volume], p_gmx),
 }
 
 # ---------------------------------------------------------------- order books: the fixed basket
+# Two places have no plain address for a book. Orderly hands its books out on a public stream; GMX's own contract quotes a list of sizes.
+ORDERLY = "https://ws-evm.orderly.org/ws/stream/OqdphuyCtYWxwzhxyLLjOWNdFP7sQt8RPWzmb5xY"        # the public visitor's address from Orderly's own guide
+GMX_READER, GMX_STORE = "0xfA26cBb46e2614609406de08CA1Dc7f70a684184", "0xFD70de6b91282D8017aA4E741e9Ae325CAb992d8"
+GMX_SIZES = [1e3, 1e4, 5e4, 2e5, 1e6, 3e6, 1e7, 3e7]
+GMX_FEE = {True: 4.0, False: 6.0}               # less when the trade makes longs and shorts more even
 _ba = lambda d: (d["bids"], d["asks"])
 _hl_ask = lambda s: [(HL, {"type": "l2Book", "coin": s}), (HL, {"type": "l2Book", "coin": s, "nSigFigs": 4})]      # 20 exact levels, then 20 rounded ones further out
 
@@ -373,7 +417,7 @@ def kinds(feeds):
 
 
 CHAIN_OF = {"Hyperliquid": "Hyperliquid L1", "Hyperliquid trade.xyz": "Hyperliquid L1", "Hyperliquid entropy.io": "Hyperliquid L1", "Hyperliquid paragon": "Hyperliquid L1", "dYdX": "dYdX Chain", "Lighter": "Lighter (Ethereum layer 2)", "Aster": "Aster's own network", "Paradex": "Paradex (Starknet)",
-            "Extended": "Starknet", "Pacifica": "Pacifica (Solana deposits)", "Orderly": "Orderly (many chains)"}
+            "Extended": "Starknet", "Pacifica": "Pacifica (Solana deposits)", "Orderly": "Orderly (many chains)", "GMX": "Arbitrum"}
 
 # ---------------------------------------------------------------- daily volume history, in dollars
 _d = lambda ms: int(float(ms) // 86400000)
@@ -485,7 +529,8 @@ def hosts():
     from urllib.parse import urlsplit
     us = []
     for a in (*SPOT.values(), *PERP.values()):
-        us += a[0]
+        us += [u() if callable(u) else u for u in a[0]]
+    us.append(ORDERLY)
     for f, _ in BOOKS.values():
         x = f("X")
         us += x if isinstance(x, list) else [x]

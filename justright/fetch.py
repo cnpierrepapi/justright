@@ -3,7 +3,7 @@
 Rules it enforces: https only, hosts on a fixed list only, a hard time limit, a size limit, polite pacing,
 retries with waiting, a pause for hosts that keep failing, and a disk copy to fall back on (its age is always reported).
 """
-import gzip, hashlib, http.client, io, json, os, pathlib, random, ssl, struct, threading, time, urllib.parse
+import base64, gzip, hashlib, http.client, io, json, os, pathlib, random, socket, ssl, struct, threading, time, urllib.parse
 from collections import deque
 
 MAX_BYTES = 40_000_000
@@ -83,6 +83,66 @@ class Wire:
         return b"".join(parts)
 
 
+    def chat(self, url, messages, wanted, count, timeout):
+        """A short talk over a websocket: say these messages, collect the answers we are waiting for, hang up."""
+        p, end = urllib.parse.urlsplit(url), time.time() + timeout
+        s = self.ctx.wrap_socket(socket.create_connection((p.hostname, 443), min(timeout, 8)), server_hostname=p.hostname)
+        try:
+            buf, got, size = b"", [], 0
+
+            def more():
+                nonlocal buf, size
+                s.settimeout(max(0.1, min(end - time.time(), 1.5 if got else 8)))       # once answers flow, silence means the rest are not coming
+                b = s.recv(65536)
+                size += len(b)
+                if not b or size > MAX_BYTES or time.time() > end:
+                    raise ConnectionError("the stream ended early")
+                buf += b
+
+            def say(kind, body):
+                k, n = os.urandom(4), len(body)
+                s.sendall(bytes([0x80 | kind]) + (bytes([0x80 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n)) + k + bytes(c ^ k[i % 4] for i, c in enumerate(body)))
+            key = base64.b64encode(os.urandom(16)).decode()
+            s.sendall(f"GET {p.path} HTTP/1.1\r\nHost: {p.hostname}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+            while b"\r\n\r\n" not in buf:
+                more()
+            head, buf = buf.split(b"\r\n\r\n", 1)
+            if b" 101 " not in head.split(b"\r\n")[0] + b" ":
+                raise HttpError(int((head.split(b" ") + [b"0", b"0"])[1]) if head.split(b" ")[1:2] and head.split(b" ")[1].isdigit() else 0)
+            for m in messages:
+                say(1, json.dumps(m, separators=(",", ":")).encode())
+            whole = b""
+            while len(got) < count:
+                while len(buf) < 2:
+                    more()
+                n, o = buf[1] & 127, 2
+                if n > 125:
+                    o = 4 if n == 126 else 10
+                    while len(buf) < o:
+                        more()
+                    n = int.from_bytes(buf[2:o], "big")
+                if n > MAX_BYTES:
+                    raise ValueError("answer too large")
+                while len(buf) < o + n:
+                    more()
+                last, kind, body, buf = buf[0] & 128, buf[0] & 15, buf[o:o + n], buf[o + n:]
+                if kind == 9:                   # are you there? yes
+                    say(10, body[:125])
+                elif kind == 8:
+                    break
+                elif kind in (0, 1, 2):
+                    whole += body
+                    if last:
+                        d, whole = json.loads(whole), b""
+                        if isinstance(d, dict) and wanted(d):
+                            got.append(d)
+            return got
+        except (TimeoutError, ConnectionError):
+            return got                          # what came in time is still good
+        finally:
+            s.close()
+
+
 class Answer:
     __slots__ = ("data", "at", "error", "stale")
 
@@ -105,7 +165,7 @@ class Fetcher:
         if self.dir:
             self.dir.mkdir(parents=True, exist_ok=True)
         self.offline, self.pace, self.sleep = offline, pace or {}, sleep
-        self.mem, self.lock = {}, threading.Lock()
+        self.mem, self.lock, self.swept = {}, threading.Lock(), 0.0
         self.gates, self.next, self.fails, self.pause = {}, {}, {}, {}
         self.budget, self.spent = budget or {}, {}     # host: (points per minute, points one request costs)
         self.log = deque(maxlen=20000)      # what left this machine: (time, host, path, body)
@@ -157,8 +217,8 @@ class Fetcher:
             raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(MAX_BYTES * 4)
         return raw.decode("utf-8", "replace") if text else json.loads(raw)
 
-    def get(self, url, body=None, ttl=60, timeout=12, tries=2, max_stale=86400, text=False, check=None):
-        """Newest copy we can get. ttl: seconds a copy counts as fresh. max_stale: oldest copy allowed if the source is down."""
+    def get(self, url, body=None, ttl=60, timeout=12, tries=2, max_stale=86400, text=False, check=None, keep=True):
+        """Newest copy we can get. ttl: seconds a copy counts as fresh. max_stale: oldest copy allowed if the source is down. keep=False: don't hold on to it."""
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https" or u.hostname not in self.hosts:
             raise Blocked(f"{u.scheme}://{u.hostname} is not on the allowed list")
@@ -189,7 +249,8 @@ class Fetcher:
                             if check and not check(data):
                                 raise ValueError("answer has the wrong shape")
                             a = Answer(data, time.time())
-                            self._store(key, a, raw if ttl >= 600 else None)
+                            if keep:
+                                self._store(key, a.at, raw, ttl >= 600)
                             self._note(host, True, time.time() - t0, len(raw))
                             return a
                         except HttpError as e:
@@ -220,29 +281,50 @@ class Fetcher:
                 self.inflight.pop(key, None)
             ev.set()
 
+    def stream(self, url, messages, wanted, count, timeout=10):
+        """Ask several things over one websocket. -> (time, answers). Same rules as any other request."""
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or u.hostname not in self.hosts:
+            raise Blocked(f"{u.scheme}://{u.hostname} is not on the allowed list")
+        if self.offline or self.pause.get(u.hostname, 0) > time.time():
+            raise ConnectionError("offline" if self.offline else "paused after repeated failures")
+        for m in messages:
+            self.log.append((time.time(), u.hostname, u.path, json.dumps(m, separators=(",", ":"))))
+        t0 = time.time()
+        try:
+            got = self.wire.chat(url, messages, wanted, count, timeout)
+        except Exception as e:
+            self._note(u.hostname, False, 0, 0, f"{type(e).__name__}: {e}"[:100])
+            raise ConnectionError(str(e)[:100]) from None
+        self._note(u.hostname, bool(got), time.time() - t0, 0, None if got else "no answer")
+        return time.time(), got
+
     # ---- copies
     def _cached(self, key, limit, text=False):
+        """Copies are kept packed, as they came, and unpacked again when used: unpacked they would fill the memory of a small machine."""
         a = self.mem.get(key)
-        if a is None and self.dir:
-            try:
+        try:
+            if a is None and self.dir:
                 b = (self.dir / (key + ".bin")).read_bytes()
-                a = Answer(self._open(b[8:], text), struct.unpack("<d", b[:8])[0])
-                self.mem[key] = a
-            except (OSError, ValueError, EOFError, struct.error):
-                return None
-        if a and time.time() - a.at <= limit:
-            return Answer(a.data, a.at)
+                a = struct.unpack("<d", b[:8])[0], b[8:]
+            if a and time.time() - a[0] <= limit:
+                return Answer(self._open(a[1], text), a[0])
+        except (OSError, ValueError, EOFError, struct.error):
+            pass
         return None
 
-    def _store(self, key, a, raw):
-        self.mem[key] = a
-        if len(self.mem) > 6000:                # forget the oldest answers
-            for k in sorted(list(self.mem), key=lambda k: self.mem[k].at)[:2000]:
-                self.mem.pop(k, None)
-        if self.dir and raw is not None:
+    def _store(self, key, at, raw, disk):
+        if not (disk and self.dir):             # what goes to disk can be read back from there
+            self.mem[key] = (at, raw if raw[:2] == b"\x1f\x8b" or len(raw) < 2000 else gzip.compress(raw, 1))
+        if at > self.swept + 60 or len(self.mem) > 6000:
+            self.swept = at
+            for k, (t, _) in sorted(list(self.mem.items()), key=lambda x: x[1][0]):
+                if at - t > 900 or len(self.mem) > 5000:        # nothing kept here is allowed to be used after 15 minutes
+                    self.mem.pop(k, None)
+        if disk and self.dir:
             tmp = self.dir / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
             try:
-                tmp.write_bytes(struct.pack("<d", a.at) + raw)
+                tmp.write_bytes(struct.pack("<d", at) + raw)
                 os.replace(tmp, self.dir / (key + ".bin"))
             except OSError:
                 try:

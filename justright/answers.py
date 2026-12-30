@@ -3,9 +3,12 @@ import math, statistics as st, time
 from . import __version__, sources as src
 from .ladder import cost_bps, max_size, split, walk
 from .explore import Explore
-from .market import Market, load, median
+from .market import QWAP_ROUTER, Market, load, median
 from .models import FUND, MIX, RISK, SIGNALS, Risk, funding_guess, patient_cost_bps, wipeout_distance
+from .past import Lookback
 from .pools import MAIN, STABLE
+from .qwap import STUDY as QSTUDY, Qwap
+from .watch import Watching
 
 ROUTER = load("router_check.json")
 _p = FUND["pairs_test"]["tool says it pays"]
@@ -26,7 +29,9 @@ def sig(x, n=4):
     return None if x is None else float(f"{x:.{n}g}")
 
 
-class Answers(Explore):
+class Answers(Explore, Qwap, Watching, Lookback):
+    Ask, QWAP_ROUTER = Ask, QWAP_ROUTER
+
     def __init__(self, market=None, diary=None):
         self.m, self.d = market or Market(), diary
 
@@ -60,7 +65,7 @@ class Answers(Explore):
         except (TypeError, ValueError):
             raise Ask(f"{name} must be a number.") from None
         if not (lo <= v <= hi):
-            raise Ask(f"{name} must be between {lo:g} and {hi:g}.")
+            raise Ask(f"{name} must be between {lo:,.10g} and {hi:,.10g}.")
         return v
 
     def _frame(self, *groups):
@@ -107,11 +112,14 @@ class Answers(Explore):
         if week:
             v = [h["week"] for (vn, k), h in self.m.g("funding_history").items() if k == c]
         else:
-            v = [x["funding"] for (vn, k), x in self.m.g("prices")["perps"].items() if k == c and (x["vol"] or 0) > 1e5]
+            v = [x["funding"] for (vn, k), x in self.m.g("prices")["perps"].items() if k == c and (x["vol"] or 0) > 1e5 and x.get("short_pays") is None]       # GMX's rate has borrowing in it: a different thing
         return median(v)
 
-    def _hold(self, v, c, days):
+    def _hold(self, v, c, days, side="long"):
         x = self.m.g("prices")["perps"][(v, c)]
+        if x.get("short_pays") is not None:       # each side has its own rate here, and it moves with the balance of the pool
+            g = x["funding"] if side == "long" else -x["short_pays"]
+            return (*funding_guess(g, g, days, None, None), "present rate only, borrowing fee included")
         h, mw = self.m.g("funding_history").get((v, c)), self._median_funding(c, True)
         g = funding_guess(x["funding"], self._median_funding(c) if self._median_funding(c) is not None else x["funding"], days, h, mw)
         return (*g, "past and present rates" if h and mw is not None else "present rates only")
@@ -135,11 +143,11 @@ class Answers(Explore):
             if not b:
                 spread = (x["ask"] / x["bid"] - 1) * 5e3 if x["bid"] and x["ask"] and x["ask"] >= x["bid"] else None
                 ein = eout = fee + (spread or 0)
-            g, lo, hi, how = self._hold(v, c, days)
+            g, lo, hi, how = self._hold(v, c, days, side)
             s = 1 if side == "long" else -1
             hold = s * g / 100 * days / 365 * 1e4
             band = sorted(s * z / 100 * days / 365 * 1e4 for z in (lo, hi))
-            out.append(dict(place=v, kind="futures", total_bps=ein + eout + hold, get_in=ein, get_out=eout, hold=hold, hold_range=band, gas_usd=0.0, funding_now=x["funding"], funding_expected=g, how=how, checked=bool(b), own_keys=v in OWN_KEYS,
+            out.append(dict(place=v, kind="futures", total_bps=ein + eout + hold, get_in=ein, get_out=eout, hold=hold, hold_range=band, gas_usd=0.0, funding_now=x["funding"] if side == "long" or x.get("short_pays") is None else -x["short_pays"], funding_expected=g, how=how, checked=bool(b), own_keys=v in OWN_KEYS,
                             day_volume=x["vol"], open_interest=x["oi"], limit_price=walk(b[buy], usd)[2] if b else None, fee=fee, fee_read=src.FEES[v][1] or x["fee"] is not None, premium=(x["mark"] / self.m.price(c) - 1) * 1e4))
         return out
 
@@ -253,15 +261,19 @@ class Answers(Explore):
         cost = best["total_bps"] * usd / 1e4
         size_warn = None
         if best.get("day_volume") and usd > 0.01 * best["day_volume"]:
-            size_warn = f"this is {usd / best['day_volume']:.1%} of a day's volume there"
+            v = usd / best["day_volume"]
+            size_warn = f"this is {f'{v:.1%} of' if v < 2 else f'{v:,.0f} times'} a day's volume there"
         near = [x["place"] for x in good[1:6] if x["checked"] and not x["quiet"] and x["total_bps"] - best["total_bps"] < 1.0]
         default = next((x for x in good if x["place"] == ("Binance" if trade else "Binance spot")), None) or next((x for x in good if x["place"] in ("Base", "Ethereum")), None)
         verb = {"buy": "Buy", "sell": "Sell", "long": "Go long", "short": "Go short"}[side]
         about = "you'd be paid about" if cost < 0 else "all-in cost about"
         text = f"{verb} {c} on {best['place']}: {about} ${abs(cost):,.2f} on ${usd:,.0f} ({abs(best['total_bps']) / 100:.3f}%)" + (f" for {days:g} days, in and out." if trade else ".")
-        if near:
+        slip = best["get_in"] + best["get_out"]
+        if slip > 200:                          # over 2% lost just getting in and out: the size is the problem, not the place
+            text = f"Too much for any one place: ${usd:,.0f} of {c} would lose about ${slip * usd / 1e4:,.0f} ({slip / 100:.1f}%) to fees and thin books even at the best one, {best['place']}. Ask 'size' for what fits."
+        elif near:
             text += f" {', '.join(near)} {'is' if len(near) == 1 else 'are'} within 0.01%, so pick on trust or convenience."
-        out = dict(answer=text, fair_price=sig(fair, 7), best=self._row(best, usd), others=[self._row(x, usd) for x in good[1:max(1, int(top))]], worst=dict(place=good[-1]["place"], cost_usd=r(good[-1]["total_bps"] * usd / 1e4)), places_compared=len(good), too_thin=thin)
+        out = dict(answer=text, fair_price=sig(fair, 7), best=self._row(best, usd), others=[self._row(x, usd) for x in good[1:max(1, int(top))]], worst=(lambda w: dict(place=w["place"], cost_usd=r(w["total_bps"] * usd / 1e4)))(max((x for x in good if x["checked"]), key=lambda x: x["total_bps"], default=best)), places_compared=len(good), too_thin=thin)
         if default and default is not best:
             out["against_default"] = dict(default=default["place"], saves_usd=r((default["total_bps"] - best["total_bps"]) * usd / 1e4))
         if lev > 1 or side in ("long", "short"):
@@ -353,7 +365,7 @@ class Answers(Explore):
         return out
 
     # ---------------------------------------------------------------- 2. how big
-    def size(self, asset, side="buy", max_cost_pct=0.1, days=7, account_usd=None, risk_pct=2, usd=None, live=False, chains=None, top=8):
+    def size(self, asset, side="buy", max_cost_pct=0.1, days=7, account_usd=None, risk_pct=2, usd=None, live=False, chains=None, include=None, top=8):
         side = str(side).lower()
         if side not in SIDES:
             raise Ask("side must be buy, sell, long or short.")
@@ -395,7 +407,8 @@ class Answers(Explore):
         sw = R.swing(c, 1)
         text = f"On {b['place']} up to about ${b['just_right_usd']:,.0f} of {c} is just right ({b['limited_by']}); past ${b['too_much_usd']:,.0f} is too much."
         small = [x["place"] for x in rows if x["just_right_usd"] < 100]
-        out = dict(answer=text, places=rows[:max(1, int(top))], cannot_take_100_usd=small, limit_used=f"cost under {lim / 100:g}% one way, and no more than 1% of a day's volume or 2% of open positions")
+        extra = [x for x in rows[max(1, int(top)):] if include and x["place"].lower() == str(include).lower()]
+        out = dict(answer=text, places=rows[:max(1, int(top))] + extra, cannot_take_100_usd=small, limit_used=f"cost under {lim / 100:g}% one way, and no more than 1% of a day's volume or 2% of open positions")
         if usd:
             t = [x["place"] for x in rows if x["just_right_usd"] >= usd]
             pc = patient_cost_bps(usd, vol, sw)
@@ -460,7 +473,7 @@ class Answers(Explore):
         if not rs and not rf:
             text = f"No. Across {name}, nothing at ${usd:,.0f} pays after costs right now."
             if spot:
-                text += f" The best price gap ({spot[0]['coin']}: buy {spot[0]['buy']}, sell {spot[0]['sell']}) comes to ${spot[0]['after_bridge_usd']:,.2f}."
+                text += f" The best price gap ({spot[0]['coin']}: buy {spot[0]['buy']}, sell {spot[0]['sell']}) comes to {'-' if spot[0]['after_bridge_usd'] < 0 else ''}${abs(spot[0]['after_bridge_usd']):,.2f}."
         else:
             bits = []
             if rs:
@@ -749,49 +762,6 @@ class Answers(Explore):
         out.update(self._frame("prices", "history"))
         return out
 
-    # ---------------------------------------------------------------- 6. QWAP
-    def qwap(self, usd=None, max_cost_pct=1, top=8):
-        lim = self._num(max_cost_pct, "max_cost_pct", 0.31, 20, 1) / 100
-        usd = self._num(usd, "usd", 0.01, 1e9) if usd is not None else None
-        self.m.need("prices", "qwap")
-        q = self.m.g("qwap")
-        if not q:
-            raise Ask("QWAP could not be read right now: " + "; ".join(self.m.problems.get("qwap", [])))
-        fair = {"USDC": 1.0, "USDT": 1.0, "WETH": self.m.price("ETH"), "WBTC": self.m.price("BTC")}
-        P = [p for p in q["pools"] if p["s0"] and p["s1"] and p["x"] > 0 and p["y"] > 0]
-        # QMS has no market outside this testnet: take its price from its deepest dollar pool
-        d = [(p["x"], p["x"] / p["y"]) if p["s0"] in ("USDC", "USDT") else (p["y"], p["y"] / p["x"]) for p in P if {p["s0"], p["s1"]} & {"USDC", "USDT"} and "WQMS" in (p["s0"], p["s1"])]
-        fair["WQMS"] = max(d)[1] if d else None
-        rows, fee = [], q["fee"]
-        for p in P:
-            f0, f1 = fair.get(p["s0"]), fair.get(p["s1"])
-            if not f0 or not f1:
-                continue
-            for a, b, x, y, fa, fb in ((p["s0"], p["s1"], p["x"], p["y"], f0, f1), (p["s1"], p["s0"], p["y"], p["x"], f1, f0)):
-                if a in ("USDC", "USDT") and b not in ("USDC", "USDT"):
-                    continue                    # one row per pool: price of a, paid in b
-                here = y / x * fb
-                # spending z of b returns x*z*(1-fee)/(y+z*(1-fee)); average price against fair stays under the limit
-                off = here / fa - 1
-                room = (1 + lim) * (1 - fee) / (1 + off) - 1
-                most = max(0.0, room * y / (1 - fee)) * fb
-                row = dict(pool=f"{a}/{b}", price_here=sig(here, 6), fair_price=sig(fa, 6), off_by_pct=r(off * 100, 2), pool_usd=r(x * fa + y * fb), just_right_buy_usd=r(most))
-                if usd:
-                    z = usd / fb * (1 - fee)
-                    row["your_buy_costs_pct"] = r(((usd / (x * z / (y + z))) / fa - 1) * 100, 2)
-                rows.append(row)
-                break
-        rows.sort(key=lambda x: -x["pool_usd"])
-        good = [x for x in rows if x["just_right_buy_usd"] >= (usd or 100)]
-        trap = [x for x in rows if x["just_right_buy_usd"] < 1]
-        text = f"QWAP is pools, not an order book, so 'just right' is a size. {len(good)} of {len(rows)} known pools can take ${usd or 100:,.0f} for under {lim:.1%}."
-        if good:
-            text += f" Deepest: {good[0]['pool']}, up to ${good[0]['just_right_buy_usd']:,.0f}."
-        if trap:
-            text += f" Avoid {', '.join(x['pool'] for x in trap[:4])}: even $1 costs more than {lim:.1%}."
-        lag = self.m.clock() - q["block_time"] if q.get("block_time") else None
-        return dict(answer=text, pools=rows[:max(1, int(top))], pools_on_qwap=q["count"], pools_of_unknown_tokens=q["count"] - len(P), last_block_seconds_ago=r(lag, 0), note="Testnet: these tokens have no real value. WQMS is priced from its own deepest pool, so it cannot look wrong here.", how="x*y=k with a 0.3% fee, read from the chain. Fair prices come from the real market.", **self._frame("prices", "qwap"))
-
     # ---------------------------------------------------------------- 7. everything on one coin
     def coin(self, asset, live=False):
         self.m.need("prices")
@@ -855,10 +825,10 @@ class Answers(Explore):
         t = FUND["rule_test"]["cost_bps_and_rule_saving"]
         today = t["today's cheapest"][0]
         return dict(answer="What was tested, on what, and what failed.",
-                    works=[f"Risk forecast: beat the usual method in {RISK['har']['7']['beats_ewma']} coins for the next week, on a year it had not seen.", "Wipeout chances: close to what happened. See the check table.", f"Choosing the futures venue by fees and funding: {t['rule+history'][0]:.1f} bps a week against {min(t[v][0] for v in FUND['venues']):.1f} for the best fixed venue.", f"Calmest mix: {MIX['table']['min variance'][0]:.0%} yearly swings against {MIX['table']['equal split'][0]:.0%} for an equal split.", "Calm coins beat wild coins over the next week, in both halves of six years. The test charged trading costs but not the cost of shorting, and published studies disagree with each other."],
-                    does_not_work=[f"Timing Bitcoin: 0 of {len(SIGNALS['timing'])} signals passed (fear and greed, stablecoin supply, VIX, options fear, on-chain activity and more).", f"Forecasting funding adds little: simply comparing today's rates costs {today:.1f} bps, my forecast {t['rule'][0]:.1f}, and only adding past funding improved it to {t['rule+history'][0]:.1f}.", f"The calmest mix is still not calmer than only holding BTC ({MIX['table']['BTC only'][0]:.0%}).", "Coins that rose last month tended to do worse next week, not better.", f"Holding-cost gaps are not free money: of {_p['cases']} past calls that looked like they paid, {_p['paid']:.0%} did, earning {_p['real_bps']:.0f} bps on average against {_p['expected_bps']:.0f} forecast (90% range {_p['range90'][0]:.0f} to {_p['range90'][1]:.0f})."],
+                    works=[f"Risk forecast: beat the usual method in {RISK['har']['7']['beats_ewma']} coins for the next week, on a year it had not seen.", "Wipeout chances: close to what happened. See the check table.", f"Choosing the futures venue by fees and funding: {t['rule+history'][0]:.1f} bps a week against {min(t[v][0] for v in FUND['venues']):.1f} for the best fixed venue.", f"Calmest mix: {MIX['table']['min variance'][0]:.0%} yearly swings against {MIX['table']['equal split'][0]:.0%} for an equal split.", "Calm coins beat wild coins over the next week, in both halves of six years. The test charged trading costs but not the cost of shorting, and published studies disagree with each other.", f"QWAP an hour ahead: {QSTUDY['forecast_miss_bps']['1h']['the table']:.1f} bps off against {QSTUDY['forecast_miss_bps']['1h']['no change']:.1f} for assuming nothing changes, on the half of the month it had not seen. Waiting when it said so was right {QSTUDY['waiting']['dollar']['8']['helped']:.0%} of the time in the dollar pools and {QSTUDY['waiting']['moving']['8']['helped']:.0%} in the ETH and BTC pools."],
+                    does_not_work=[f"Timing Bitcoin: 0 of {len(SIGNALS['timing'])} signals passed (fear and greed, stablecoin supply, VIX, options fear, on-chain activity and more).", f"Forecasting funding adds little: simply comparing today's rates costs {today:.1f} bps, my forecast {t['rule'][0]:.1f}, and only adding past funding improved it to {t['rule+history'][0]:.1f}.", f"The calmest mix is still not calmer than only holding BTC ({MIX['table']['BTC only'][0]:.0%}).", "Coins that rose last month tended to do worse next week, not better.", f"QWAP: guessing ten minutes ahead is no better than assuming nothing changes ({QSTUDY['forecast_miss_bps']['10min']['the table']:.1f} against {QSTUDY['forecast_miss_bps']['10min']['no change']:.1f} bps off).", f"Holding-cost gaps are not free money: of {_p['cases']} past calls that looked like they paid, {_p['paid']:.0%} did, earning {_p['real_bps']:.0f} bps on average against {_p['expected_bps']:.0f} forecast (90% range {_p['range90'][0]:.0f} to {_p['range90'][1]:.0f})."],
                     venue_choice=dict(decisions=FUND["rule_test"]["decisions"], columns=["cost_bps_per_week", "rule_saves", "low", "high"], results=t, limits="30 big coins, 5 venues, 330 days; Hyperliquid 200 days. The last 40% of days were kept for scoring. Fees and funding only; past order books were not available."),
-                    funding_miss={k: v["miss"] for k, v in FUND["horizons"].items()}, wipeout_check={k: v["wipeout_check"] for k, v in RISK["har"].items()}, risk_loss={k: v["test_loss"] for k, v in RISK["har"].items()}, mixes=MIX, picking_signals=SIGNALS["picking"], timing_signals=SIGNALS["timing"], signals_tried=SIGNALS["tried"], bar="|t| above 3 with both halves agreeing",
+                    funding_miss={k: v["miss"] for k, v in FUND["horizons"].items()}, wipeout_check={k: v["wipeout_check"] for k, v in RISK["har"].items()}, risk_loss={k: v["test_loss"] for k, v in RISK["har"].items()}, mixes=MIX, picking_signals=SIGNALS["picking"], timing_signals=SIGNALS["timing"], qwap={k: v for k, v in QSTUDY.items() if k != "table"}, signals_tried=SIGNALS["tried"], bar="|t| above 3 with both halves agreeing",
                     papers=["Corsi 2009, HAR risk model", "Barone-Adesi et al. 1999, filtered historical simulation", "Ledoit & Wolf 2004, shrinkage", "Lopez de Prado 2016, HRP", "Rockafellar & Uryasev 2000, CVaR", "Milionis et al. 2022, arXiv 2208.06046, pools against informed traders", "Donier & Bonart 2015, arXiv 1412.4503, square-root law on Bitcoin", "arXiv 2501.17335, cross-chain arbitrage", "He et al., arXiv 2212.06888, perpetual futures", "Zhivkov 2026, funding across 26 exchanges", "Angeris et al. 2022, arXiv 2204.05238, routing across pools", "Harvey, Liu & Zhu 2016, raising the bar when many signals are tried"])
 
     def sources(self):

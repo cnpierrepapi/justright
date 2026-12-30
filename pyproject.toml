@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "justright"
-version = "0.1.0"
+version = "0.2.0"
 description = "Private market answers for trading agents: where to take a position, how big is too big, and whether to bother."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,4 +20,4 @@ justright = "justright.__main__:start"
 packages = ["justright", "justright.data"]
 
 [tool.setuptools.package-data]
-"justright.data" = ["*.json"]
+"justright.data" = ["*.json", "page.*"]

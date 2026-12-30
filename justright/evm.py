@@ -1,5 +1,5 @@
 """Reading EVM chains with nothing but the standard library: keccak, ABI words, batched calls."""
-import json
+import functools, json
 
 _RC = []
 _r = 1
@@ -39,6 +39,7 @@ def keccak256(data: bytes) -> bytes:
     return b"".join(a[i % 5][i // 5].to_bytes(8, "little") for i in range(4))
 
 
+@functools.lru_cache(512)
 def sel(sig):
     return keccak256(sig.encode())[:4].hex()
 

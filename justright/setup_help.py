@@ -66,4 +66,10 @@ def connect(out=print):
     q = lambda s: f'"{s}"' if " " in s or "\\" in s else s
     out("Any AI app that supports MCP can use these tools. Nothing here is changed for you: copy the part you need.\n")
     out("Claude Code, one line in a terminal:\n  claude mcp add justright " + " ".join(f"-e {k}={q(v)}" for k, v in env.items()) + (" " if env else "") + "-- " + " ".join(q(x) for x in (exe, *args)))
+    from .run import find
+    r = find()
+    if r:
+        out(f"\nA copy is running, so everything above shares it and answers at once. An app that wants a web address instead: http://127.0.0.1:{r.port}/mcp with the header 'Authorization: Bearer <key>'. The key is the one line in {pathlib.Path.home() / '.justright' / 'key'}; treat it like a password.")
+    else:
+        out("\nTip: 'justright start' keeps one copy on, so every app shares it and answers come back at once.")
     out("\nMost other apps take this in their MCP settings file:\n" + json.dumps(cfg, indent=2))

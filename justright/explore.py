@@ -94,7 +94,9 @@ class Explore:
         days = int(self._num(days, "days", 2, 90, 60))
         limit = int(self._num(limit, "limit", 1, 40, 12))
         self.m.need("prices", "kinds")
-        rows = [r for r in self._rows(kinds, None, venues, where, Ask) if r["venue"] in src.CANDLES]
+        rows = self._rows(kinds, None, venues, where, Ask)
+        without = sorted({r["venue"] for r in rows if r["venue"] not in src.CANDLES})
+        rows = [r for r in rows if r["venue"] in src.CANDLES]
         if coins:                               # filter only after choosing the set, so the servers still see the same requests
             coins = {src.coin(c)[0] for c in coins}
         by = {}
@@ -107,7 +109,7 @@ class Explore:
             pick += take
             covered[v] = sum(r["vol"] or 0 for r in take) / (sum(r["vol"] or 0 for r in l) or 1)
         if not pick:
-            raise Ask("No market with a price history matches that.")
+            raise Ask("No market with a price history matches that." + (f" {', '.join(without)} gives none away." if without else ""))
         D = self.m.daily_volume(pick, days)
         now = int(self.m.clock() // 86400)
         half = now - days // 2
@@ -146,6 +148,8 @@ class Explore:
                 pass
         res.update(self._frame("prices", "kinds"))
         res["could_not_read"] = (self.m.problems.get("history_days") or [])[:8]
+        if without:
+            res["no_history_for"] = without     # they trade this, but publish no past volume
         return res
 
     # ---------------------------------------------------------------- depth side by side

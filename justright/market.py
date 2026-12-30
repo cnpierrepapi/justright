@@ -10,7 +10,8 @@ from .pools import MAIN, QUOTED, STABLE, Chain, _w, gas_usd, ladder as pool_ladd
 
 HOME = pathlib.Path.home() / ".justright"
 QMS_RPC, QWAP_ROUTER, QWAP_FACTORY = "https://rpc.testnet.qms.finance", "0x59Ca63b6C1e0B42377edB27d93AA9c1a211f1cb1", "0x2654735749d263ae355565a448d75c7d4184646b"
-TTL = dict(prices=60, books=60, pools=60, gas=120, bridges=1800, history=1800, lending=1800, safety=21600, context=3600, qwap=60, funding_history=21600, wallets=1800, kinds=43200, stock_books=60)
+SWAP = "0x" + keccak256(b"Swap(address,uint256,uint256,uint256,uint256,address)").hex()
+TTL = dict(prices=60, books=60, pools=60, gas=120, bridges=1800, history=1800, lending=1800, safety=21600, context=3600, qwap=20, qwap_flow=20, funding_history=21600, wallets=1800, kinds=43200, stock_books=60)
 
 
 def load(name):
@@ -31,30 +32,57 @@ class Market:
         self.clock, self.got, self.when, self.locks, self.problems = clock, {}, {}, {}, {}
         self.ticks, self.level, self.asked, self.gaps, self.memo = deque(maxlen=120), {}, {}, {}, {}
         self.extra = set()                  # coins added with live=true, by the caller's own choice
+        self.wanted_before = {}             # and the time before that, to tell a busy bot from a single question
+        self.building, self.quiet = {}, threading.local()
+        self.wanted = {}                    # when each group was last needed for a question
+        self.swaps = deque()                # trades on QWAP in the last hour, topped up a few blocks at a time
         self.lock = threading.Lock()
 
+    def forget(self):
+        """Let go of everything read so far, to give the memory back. The next question reads what it needs again (slow-moving things come from the disk copy)."""
+        with self.lock:
+            locks = list(self.locks.values())
+        for k in locks:
+            k.acquire()                         # never in the middle of a reading
+        try:
+            for d in (self.got, self.when, self.problems, self.memo, self.level, self.asked):
+                d.clear()
+            self.ticks.clear()
+            self.swaps.clear()
+            self.f.mem.clear()
+        finally:
+            for k in locks:
+                k.release()
+
     # ------------------------------------------------ groups
-    def need(self, *groups):
-        """Make sure these groups are fresh. Several at once run side by side."""
+    def need(self, *groups, early=0.0):
+        """Make sure these groups are fresh. Several at once run side by side.
+        early: used by the always-on copy to renew things before they run out (0.4 = with 40% of their time left), so nobody waits."""
+        if not early and not getattr(self.quiet, "on", False):
+            now = self.clock()
+            for g in groups:
+                if now - self.wanted.get(g, now) > 5:
+                    self.wanted_before[g] = self.wanted[g]
+                self.wanted[g] = now
         # In waves, most important first. All at once would overload a small machine and make good servers look dead.
         rest = dict.fromkeys(groups)
         if "pools" in rest:
             rest["safety"] = None               # prices of the lesser-known dollars come from there
-        waves = [["prices"], ["books", "safety", "kinds"], ["stock_books"], ["pools", "gas"], ["history", "bridges", "qwap", "context"], ["funding_history", "lending", "wallets"]]
+        waves = [["prices"], ["books", "safety", "kinds"], ["stock_books"], ["pools", "gas"], ["history", "bridges", "qwap", "context"], ["funding_history", "lending", "wallets", "qwap_flow"]]
         waves = [[g for g in w if g in rest] for w in waves]
-        if set(groups) & {"stock_books", "books", "pools", "gas", "qwap", "context", "history", "funding_history"}:
+        if set(groups) & {"stock_books", "books", "pools", "gas", "qwap", "qwap_flow", "context", "history", "funding_history"}:
             waves[0] = ["prices"]
-        stale = [g for g in ("books", "pools") if g in groups and (g not in self.when or self.clock() - self.when[g] >= TTL[g])]
+        stale = [g for g in ("books", "pools") if g in groups and (g not in self.when or self.clock() - self.when[g] >= TTL[g] * (1 - early))]
         stop = threading.Event()
         if stale:
             t = threading.Thread(target=self._tick, args=(stop,), daemon=True)
             t.start()
         for wave in waves:
             if len(wave) == 1:
-                self._group(wave[0])
+                self._group(wave[0], early)
             elif wave:
                 with cf.ThreadPoolExecutor(len(wave)) as ex:
-                    list(ex.map(self._group, wave))
+                    list(ex.map(lambda g: self._group(g, early), wave))
         if stale:
             stop.set()
             t.join(12)
@@ -105,22 +133,25 @@ class Market:
         r = self._ref(c, t) if t and c in self.level else None
         return r * self.level[c] if r else self.price(c)
 
-    def _group(self, g):
+    def _group(self, g, early=0.0):
         with self.lock:
             lk = self.locks.setdefault(g, threading.Lock())
+        tag = (g, tuple(sorted(self.extra)) if g in ("books", "history", "funding_history") else ())
+        if not early and tag in self.got and self.got.get(g) is self.got[tag] and self.clock() - self.when[tag] < TTL[g]:
+            return                              # still good: don't queue behind someone who is renewing it
         with lk:
-            tag = (g, tuple(sorted(self.extra)) if g in ("books", "history", "funding_history") else ())
-            if tag in self.got and self.clock() - self.when[tag] < TTL[g]:
+            if tag in self.got and self.clock() - self.when[tag] < TTL[g] * (1 - early):
                 self.got[g] = self.got[tag]
                 self.when[g] = self.when[tag]
                 return
-            self.problems[g] = []
+            self.building[g] = []               # the old list stays readable until the new one is complete
             try:
                 self.got[g] = self.got[tag] = getattr(self, "_" + g)()
             except Exception as e:          # one broken group must never take the rest down
-                self.problems[g].append(f"{type(e).__name__}: {e}"[:160])
+                self.building[g].append(f"{type(e).__name__}: {e}"[:160])
                 self.got.setdefault(g, {})
                 self.got[tag] = self.got[g]
+            self.problems[g] = self.building.pop(g)
             self.when[tag] = self.when[g] = self.clock()
 
     def g(self, name):
@@ -130,7 +161,8 @@ class Market:
         return round(self.clock() - self.when[g]) if g in self.when else None
 
     def _bad(self, g, what, why):
-        self.problems.setdefault(g, []).append(f"{what}: {why}"[:140])
+        now = self.building.get(g)
+        (self.problems.setdefault(g, []) if now is None else now).append(f"{what}: {why}"[:140])
 
     # ------------------------------------------------ prices and funding, whole lists
     def _prices(self):
@@ -138,6 +170,7 @@ class Market:
             name, (urls, parse) = item
             got = []
             for u in urls:
+                u = u() if callable(u) else u
                 a = self.f.get(*(u if isinstance(u, tuple) else (u, None)), ttl=45, max_stale=900)
                 got.append(a)
             if not got[0].ok:
@@ -321,6 +354,70 @@ class Market:
                     out[k] = b
                 else:
                     self._bad(group, " ".join(k), err)
+        if spot:                                # these two are read for the fixed basket in one go
+            for v, fn in (("Orderly", self._orderly_books), ("GMX", self._gmx_books)):
+                rows = {c: P["perps"][(v, c)] for c in coins if (v, c) in P["perps"]}
+                if rows:
+                    for c in rows:
+                        self.asked.setdefault(c, set()).add(v)
+                    try:
+                        out.update(fn(rows, P))
+                    except Exception as e:
+                        self._bad(group, v, f"{type(e).__name__}: {e}")
+        return out
+
+    def _orderly_books(self, rows, P):
+        """All the basket's books over one connection to Orderly's public stream."""
+        at, got = self.f.stream(src.ORDERLY, [dict(id=c, event="request", params=dict(type="orderbook", symbol=f"PERP_{r['sym']}_USDC")) for c, r in rows.items()], lambda d: d.get("event") == "request", len(rows))
+        out, fee = {}, src.FEES["Orderly"][0] / 1e4
+        for d in got:
+            c = d.get("id")
+            if c not in rows or not d.get("success") or not isinstance(d.get("data"), dict):
+                continue
+            k = rows[c]["rate"] / rows[c]["mult"]
+            asks, bids = book(d["data"].get("asks") or [], rows[c]["mult"], fee, "buy", k), book(d["data"].get("bids") or [], rows[c]["mult"], fee, "sell", k)
+            if not asks or not bids:
+                continue
+            mid = (asks[0][0] / (1 + fee) + bids[0][0] / (1 - fee)) / 2
+            if bids[0][0] / (1 - fee) <= asks[0][0] / (1 + fee) * 1.0005 and abs(mid / P["fair"][c]["price"] - 1) < 0.03:
+                out[("Orderly", c)] = dict(buy=asks, sell=bids, mid=mid, fee=fee * 1e4, at=at)
+        for c in rows:
+            if ("Orderly", c) not in out:
+                self._bad("books", "Orderly " + c, "no usable book")
+        return out
+
+    def _gmx_books(self, rows, P):
+        """GMX trades against a pool, and its price gets worse with size by a rule in its contract. We ask that contract for the same list of
+        sizes for every basket coin, both ways, and write the answers down as a book."""
+        call, jobs = sel("getExecutionPrice(address,address,((uint256,uint256),(uint256,uint256),(uint256,uint256)),uint256,uint256,int256,int256,bool)"), []
+        for c, r in rows.items():
+            for side in (True, False):
+                for s in src.GMX_SIZES:
+                    jobs.append((c, side, s, (src.GMX_READER, call + word(src.GMX_STORE) + word(r["gmx"]["market"]) + "".join(word(p) for p in r["gmx"]["prices"]) + word(0) + word(0) + word(int(s) * 10 ** 30) + word(0) + word(int(side)))))
+        at, res, out = time.time(), Chain("Arbitrum", self.reg["chains"]["Arbitrum"], self.f).multi([j[3] for j in jobs], 45, 160), {}
+        lad = {}
+        for (c, long_, s, _), h in zip(jobs, res):
+            v, good = _w(h, 0, sign=True), _w(h, 2)
+            row = lad.setdefault((c, long_), [])
+            if v is None or s > rows[c]["gmx"]["free"][0 if long_ else 1] or row and row[-1] is None:
+                row.append(None)                # past what the pool will take
+                continue
+            cost = (-v / 1e30 / s * 1e4 + src.GMX_FEE[bool(good)]) / 1e4
+            row.append((s, s / (rows[c]["mark"] * (1 + cost if long_ else 1 - cost))))
+        for c, r in rows.items():
+            b = {}
+            for long_, name in ((True, "buy"), (False, "sell")):
+                x0 = y0 = 0.0
+                b[name] = []
+                for x in lad[(c, long_)]:
+                    if not x or x[1] <= y0:
+                        break
+                    b[name].append(((x[0] - x0) / (x[1] - y0), x[0] - x0))
+                    x0, y0 = x
+            if b["buy"] and b["sell"]:
+                out[("GMX", c)] = dict(b, mid=r["mark"], fee=src.GMX_FEE[False], at=at)
+            else:
+                self._bad("books", "GMX " + c, "the pool takes less than $1,000 one way")
         return out
 
     # ------------------------------------------------ pools on 17 chains
@@ -655,11 +752,11 @@ class Market:
     # ------------------------------------------------ QWAP on the QMS testnet
     def _qwap(self):
         ch = Chain("QMS testnet", dict(rpc=[QMS_RPC], opstack=False), self.f)
-        n = int(ch.multi([(QWAP_FACTORY, sel("allPairsLength()"))], 40)[0], 16)
+        n = int(ch.multi([(QWAP_FACTORY, sel("allPairsLength()"))], 600)[0], 16)
         n = min(n, 2000)
         ids = [addr(int(h, 16)) for h in ch.multi([(QWAP_FACTORY, sel("allPairs(uint256)") + word(i)) for i in range(n)], 600) if h]
-        r = ch.multi([(p, s) for p in ids for s in (sel("token0()"), sel("token1()"), sel("getReserves()"))] + [(MULTICALL3, sel("getCurrentBlockTimestamp()"))], 40)
-        toks = sorted({addr(int(h, 16)) for i, h in enumerate(r[:-1]) if i % 3 < 2 and h})
+        r = ch.multi([(p, s) for p in ids for s in (sel("token0()"), sel("token1()"), sel("getReserves()"))] + [(MULTICALL3, sel("getCurrentBlockTimestamp()")), (MULTICALL3, sel("getBlockNumber()"))], 5)
+        toks = sorted({addr(int(h, 16)) for i, h in enumerate(r[:-2]) if i % 3 < 2 and h})
         m = ch.multi([(t, s) for t in toks for s in (sel("decimals()"), sel("symbol()"))], 3600)
         known = self.reg.get("qms", {})
         info = {}
@@ -675,8 +772,36 @@ class Market:
             if info[a][1] is None or info[b][1] is None:
                 continue
             pools.append(dict(id=p, t0=a, t1=b, s0=info[a][0], s1=info[b][0], x=_w(h, 0) / 10 ** info[a][1], y=_w(h, 1) / 10 ** info[b][1]))
-        fee = 0.003
-        return dict(pools=pools, count=n, block_time=_w(r[-1], 0), fee=fee)
+        return dict(pools=pools, count=n, block_time=_w(r[-2], 0), block=_w(r[-1], 0), fee=0.003, dec={p: (info[addr(int(r[3 * i], 16))][1], info[addr(int(r[3 * i + 1], 16))][1]) for i, p in enumerate(ids) if all(r[3 * i:3 * i + 3])})
+
+    def _qwap_flow(self, hour=360, step=60):
+        """Trades of the last hour in the pools of known coins. A block is ten seconds. Only blocks not read before are asked for."""
+        q = self.g("qwap")
+        if not q.get("block"):
+            return {}
+        known = [p for p in q["pools"] if p["s0"] and p["s1"]]
+        ch, top = Chain("QMS testnet", dict(rpc=[QMS_RPC], opstack=False), self.f), q["block"]
+        old = self.g("qwap_flow")
+        done = old["to"] if old.get("to") and old["to"] > top - hour and old["whole"] else top - hour
+        todo = [(a, min(a + step - 1, top)) for a in range(done + 1, top + 1, step)]
+
+        def one(r):
+            a = self.f.get(QMS_RPC, {"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs", "params": [{"fromBlock": hex(r[0]), "toBlock": hex(r[1]), "address": [p["id"] for p in known], "topics": [SWAP]}]}, ttl=0, max_stale=0, timeout=25, keep=False, check=lambda d: isinstance(d, dict) and isinstance(d.get("result"), list))
+            return a.data["result"] if a.ok else None
+        with cf.ThreadPoolExecutor(4) as ex:
+            got = list(ex.map(one, todo))
+        if done == top - hour:
+            self.swaps.clear()
+        for l in (l for g in got if g for l in g):
+            v, d = [_w(l["data"][2:], i) for i in range(4)], q["dec"].get(l["address"].lower())
+            if d and None not in v and len(l["topics"]) == 3:
+                self.swaps.append((int(l["blockNumber"], 16), l["address"].lower(), v[0] / 10 ** d[0], v[1] / 10 ** d[1], v[2] / 10 ** d[0], v[3] / 10 ** d[1], "0x" + l["topics"][2][-40:]))
+        while self.swaps and self.swaps[0][0] <= top - hour:
+            self.swaps.popleft()
+        whole = all(g is not None for g in got)
+        if not whole:
+            self._bad("qwap_flow", "QWAP trades", f"{sum(g is None for g in got)} of {len(got)} parts of the last hour did not come")
+        return dict(to=top, swaps=list(self.swaps), whole=whole)
 
 
 def _iso(s):

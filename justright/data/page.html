@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Just Right</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101a18'/%3E%3Cpath d='M6 21h20' stroke='%2300a888' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M19 7v18' stroke='%23eef3ea' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+<header>
+  <strong>Just Right</strong>
+  <span id="state" role="status">Connecting</span>
+  <button id="again" type="button">Refresh</button>
+</header>
+
+<main>
+  <section id="decide" aria-labelledby="verdict">
+    <form id="say">
+      <label>I want to
+        <select name="side"><option value="long">go long</option><option value="short">go short</option><option value="buy">buy</option><option value="sell">sell</option></select></label>
+      <label><span class="vh">Dollars</span>$<input name="usd" inputmode="decimal" value="5,000" size="8" autocomplete="off" aria-label="Dollars"></label>
+      <label>of <input name="asset" value="ETH" size="6" maxlength="12" autocomplete="off" spellcheck="false" aria-label="Coin or stock"></label>
+      <label id="fordays">for <input name="days" inputmode="decimal" value="7" size="3" autocomplete="off" aria-label="Days"> days</label>
+      <button type="submit">Check it</button>
+    </form>
+    <h1 id="verdict" aria-live="polite">&nbsp;</h1>
+    <p id="best"></p>
+    <figure id="sizes" hidden>
+      <figcaption><b>How much each place can take</b><span class="key"><i class="k-right"></i>just right up to here</span><span class="key"><i class="k-much"></i>too much from here</span></figcaption>
+      <div class="plot"></div>
+    </figure>
+    <details id="alltable" hidden><summary>Every place, with the cost broken down</summary><div class="body"></div></details>
+  </section>
+
+  <aside id="qwap" aria-labelledby="qh">
+    <h2 id="qh">QWAP now</h2>
+    <p id="qlead">Reading the pools on QMS.</p>
+    <figure id="band" hidden>
+      <figcaption><b>How far each price is from fair</b><span class="key"><i class="k-now"></i>now</span><span class="key"><i class="k-hour"></i>usually in an hour</span></figcaption>
+      <div class="plot"></div>
+      <p class="fine">At about 0.5% off, one wallet trades the price back to fair. That is how it has gone all month.</p>
+    </figure>
+    <form id="route">
+      <label>Swap $<input name="usd" inputmode="decimal" value="100" size="6" autocomplete="off" aria-label="Dollars to swap"></label>
+      <label>of <select name="sell"><option>USDC</option><option>USDT</option><option>QMS</option><option>ETH</option><option>BTC</option></select></label>
+      <label>into <select name="buy"><option>QMS</option><option>USDC</option><option>USDT</option><option>ETH</option><option>BTC</option></select></label>
+      <button type="submit">Find route</button>
+    </form>
+    <p id="routeout" aria-live="polite"></p>
+    <details id="qtable"><summary>All pools and the last hour's trades</summary><div class="body"></div></details>
+  </aside>
+
+  <section id="words">
+    <form id="free">
+      <label for="q">Or ask in your own words</label>
+      <input id="q" name="q" maxlength="600" autocomplete="off" placeholder="which chain is best for stock perps right now?">
+      <button type="submit">Ask</button>
+    </form>
+    <div id="said" aria-live="polite"></div>
+  </section>
+
+  <section id="more">
+    <details id="d-arb"><summary>Arbitrage<span class="peek"></span></summary><div class="body"></div></details>
+    <details id="d-watch"><summary>Watches<span class="peek"></span></summary><div class="body"></div></details>
+    <details id="d-record"><summary>Has it been right?<span class="peek"></span></summary><div class="body"></div></details>
+    <details id="d-past"><summary>Depth over time<span class="peek"></span></summary><div class="body"></div></details>
+    <details id="d-sources"><summary>What it reads<span class="peek"></span></summary><div class="body"></div></details>
+  </section>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+</body>
+</html>

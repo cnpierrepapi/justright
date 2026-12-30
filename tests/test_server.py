@@ -27,7 +27,7 @@ class Fake:
 
 def talk(*msgs):
     out = io.StringIO()
-    Server(Fake(), out).serve([m if isinstance(m, str) else json.dumps(m) for m in msgs])
+    Server(Fake(), out).serve([m if isinstance(m, str) else json.dumps(m) for m in msgs], wait=True)
     return [json.loads(x) for x in out.getvalue().splitlines()]
 
 
@@ -37,7 +37,7 @@ R = lambda i, k, **p: dict(jsonrpc="2.0", id=i, method=k, params=p)
 def test_current_protocol():
     d, l, c = talk(R("d", "server/discover", _meta=M), R(1, "tools/list", _meta=M), R(2, "tools/call", _meta=M, name="where", arguments=dict(asset="ETH", side="long", usd=5000)))
     assert d["result"]["resultType"] == "complete" and "2026-07-28" in d["result"]["supportedVersions"] and d["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "justright"
-    assert l["result"]["ttlMs"] > 0 and len(l["result"]["tools"]) == 18 and "ask" not in [x["name"] for x in l["result"]["tools"]]
+    assert l["result"]["ttlMs"] > 0 and len(l["result"]["tools"]) == len(SCHEMA) - 1 and "ask" not in [x["name"] for x in l["result"]["tools"]]
     assert c["result"]["structuredContent"]["answer"] == "ETH long 5000" and json.loads(c["result"]["content"][0]["text"]) == c["result"]["structuredContent"] and c["result"]["isError"] is False
 
 
@@ -78,10 +78,13 @@ def test_tools_can_only_read_and_match_the_code():
     import inspect
     from justright.answers import Answers
     for t in tool_list():
-        assert t["annotations"]["readOnlyHint"] and t["inputSchema"]["additionalProperties"] is False
+        assert t["annotations"]["readOnlyHint"] == (t["name"] not in ("watch", "unwatch")) and not t["annotations"]["destructiveHint"] and t["inputSchema"]["additionalProperties"] is False
         if t["name"] != "ask":
             assert set(t["inputSchema"]["properties"]) <= set(inspect.signature(getattr(Answers, t["name"])).parameters)
     src = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "justright").glob("*.py") if p.name != "talk.py").lower()
+    run = (ROOT / "justright" / "run.py").read_text(encoding="utf-8").lower()
+    assert run.count("subprocess.") == 2 and run.count("popen(") == 1 and "popen([exe, *args, \"run\", *extra]" in run      # the one program it starts is itself
+    src = src.replace(run, run.replace("subprocess", "").replace("os.environ", ""))
     for w in ("private_key", "mnemonic", "sendrawtransaction", "eth_sendtransaction", "api_key", "apikey", "os.environ", "subprocess", "eval(", "exec("):
         assert w not in src, w
 

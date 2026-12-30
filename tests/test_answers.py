@@ -68,10 +68,38 @@ def test_where_short_flips_the_holding_cost(a):
     assert all(x["kind"] == "futures" for x in [o["best"], *o["others"]])
 
 
+def test_a_place_with_two_rates_uses_the_right_one(a):
+    x = dict(a.m.got["prices"]["perps"][("Binance", "ETH")], venue="GMX", funding=60.0, short_pays=-40.0)
+    a.m.got["prices"]["perps"][("GMX", "ETH")] = x
+    a.m.got["books"][("GMX", "ETH")] = a.m.got["books"][("Binance", "ETH")]
+    usual = a._median_funding("ETH")
+    row = lambda side: next(z for z in a._futures("ETH", side, 1000, 7) if z["place"] == "GMX")
+    assert row("long")["hold"] == pytest.approx(funding_guess(60, 60, 7)[0] / 100 * 7 / 365 * 1e4) and row("long")["funding_now"] == 60
+    assert row("short")["hold"] == pytest.approx(funding_guess(40, 40, 7)[0] / 100 * 7 / 365 * -1e4) and row("short")["funding_now"] == 40
+    del a.m.got["prices"]["perps"][("GMX", "ETH")]
+    assert a._median_funding("ETH") == usual                         # borrowing fees don't distort what is normal elsewhere
+
+
 def test_quiet_market_is_not_recommended_for_a_big_size(a):
     o = a.where("ETH", "short", 20000, 7)                            # Lighter trades only $50k a day here
     assert o["best"]["place"] != "Lighter"
     assert next(x for x in o["others"] if x["place"] == "Lighter")["quiet_market"]
+
+
+def test_a_size_nobody_can_take_is_called_too_much(a):
+    assert "Too much" not in a.where("ETH", "long", 5e6, 7)["answer"]       # 1% deeper there is $1bn: dear, but it fits
+    for b in a.m.got["books"].values():
+        for s in ("buy", "sell"):
+            b[s] = [b[s][0], (b[s][0][0] * (1.2 if s == "buy" else .8), 1e9)]
+    o = a.where("ETH", "long", 5e7, 7)
+    assert o["answer"].startswith("Too much for any one place") and "Ask 'size'" in o["answer"]
+
+
+def test_worst_is_the_dearest_place_whose_book_was_read(a):
+    a.m.got["prices"]["perps"][("Orderly", "ETH")] = dict(a.m.got["prices"]["perps"][("Binance", "ETH")], venue="Orderly", funding=500.0)
+    o = a.where("ETH", "long", 10000, 7)
+    assert o["worst"]["place"] != "Orderly"                          # no book was read for it, so nothing is claimed about it
+    assert o["worst"]["cost_usd"] >= max(x["cost_usd"] for x in [o["best"], *o["others"]] if x["place"] != "Orderly") - .01
 
 
 def test_missing_places_are_shouted_about(a):
