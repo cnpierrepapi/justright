@@ -119,7 +119,7 @@ class Lookback:
             if not coin:
                 raise self.Ask(f"'{what}' needs a coin, for example ETH.")
             coin = self._coin(coin, dollars=True)
-        since = f"This record starts {time.strftime('%d %b %Y, %H:%M UTC', time.gmtime(lo * 3600))} and holds {n} hourly readings"
+        since = f"This record starts {time.strftime('%d %b %Y, %H:%M UTC', time.gmtime(lo * 3600))} and holds {n} hourly reading{'' if n == 1 else 's'}"
         now = int(self.p.clock() // 3600)
         if day_utc:
             try:
@@ -147,6 +147,6 @@ class Lookback:
         hours = {r[0] for r in R}
         label = dict(depth="dollars you could buy for under 0.1%", price="price", funding="holding cost, % a year", open_positions="open positions in dollars", volume="dollars traded a day", qwap="price in dollars", gas="cost of a swap in dollars")[what]
         top = out[0]
-        lead = f"{what.replace('_', ' ').capitalize()}" + (f" of {coin}" if coin and table != "qwap" else "") + f", {day(min(hours))}" + (f" to {day(max(hours))}" if day(min(hours)) != day(max(hours)) else "") + f": {top['place']} is highest at {top['last']:,.6g} ({label})" + (f", {top['change_pct']:+.0f}% over the period." if top["change_pct"] is not None else ".")
+        lead = f"{what.replace('_', ' ').capitalize()}" + (f" of {coin}" if coin and table != "qwap" else "") + f", {day(min(hours))}" + (f" to {day(max(hours))}" if day(min(hours)) != day(max(hours)) else "") + f": {top['place']} is highest at {top['last']:,.{0 if abs(top['last'] or 0) >= 1000 else 4}{'f' if abs(top['last'] or 0) >= 1000 else 'g'}} ({label})" + (f", {top['change_pct']:+.0f}% over the period." if top["change_pct"] is not None else ".")
         return dict(answer=f"{lead} {since}.", rows=[dict(place=x["place"], first=x["first"], last=x["last"], change_pct=x["change_pct"], days_seen=len(x["days"])) for x in out[:limit]], by_day={x["place"]: x["days"] for x in out[:limit]}, readings_used=len(hours), hours_missing=sum(1 for h in range(min(hours), min(max(hours), now) + 1) if h not in hours and (table in ("qwap", "gas") or h >= now - FULL or h % THIN == 0)), record_starts=day(lo),
                     how="Each day is the middle of that day's hourly readings on this machine. Hours when the machine was off are missing, not guessed. Books and futures older than 60 days are kept for every fourth hour.")

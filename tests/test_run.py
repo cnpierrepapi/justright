@@ -53,6 +53,14 @@ def test_it_listens_on_this_machine_only(door):
     assert door.server_address[0] == "127.0.0.1"
 
 
+def test_starting_never_waits_for_a_name_lookup(monkeypatch):
+    import socket
+    monkeypatch.setattr(socket, "getfqdn", lambda *a: pytest.fail("this can take half a minute on a Mac"))
+    d = R.Door(0, KEY, Fake())
+    assert d.port == d.server_port > 0
+    d.server_close()
+
+
 @pytest.mark.parametrize("bad", [dict(key=None), dict(key="wrong"), dict(key=""), dict(key="é" * 9), dict(host="evil.com"), dict(host="127.0.0.1.evil.com:80"), dict(origin="https://evil.com"), dict(origin="null"), dict(origin="http://127.0.0.1:1")], ids=str)
 @pytest.mark.parametrize("path", ["/ask", "/mcp", "/rpc", "/stop", "/ticket"])
 def test_strangers_get_nothing(door, path, bad):
@@ -373,6 +381,8 @@ def test_looking_back_is_honest_about_where_it_starts(tmp_path):
     r = a.past("depth", "ETH")
     assert r["rows"][0]["first"] == 101 and r["rows"][0]["last"] == 200 and r["rows"][0]["change_pct"] == pytest.approx(98, abs=.1)
     assert r["readings_used"] == 20 and r["hours_missing"] == 13 and "record starts" in r["answer"]
+    from justright.__main__ import show
+    assert "Binance" in show(r) and "is highest at 200 (" in r["answer"]
     assert a.past("funding", "ETH", place="binance", days=1)["rows"][0]["last"] == 9
     with pytest.raises(Ask, match="before anything I saw.*history"):
         a.past("depth", "ETH", day_utc="2020-01-01")

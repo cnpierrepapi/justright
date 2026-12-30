@@ -59,7 +59,7 @@ jobs:
       - name: Leave it running and share it
         working-directory: ${{ runner.temp }}/new machine
         run: |
-          python justright.pyz start
+          python justright.pyz start || { cat ~/.justright/run.log; exit 1; }
           python justright.pyz where ETH long 5000
           python justright.pyz qwap
           python justright.pyz qwap_route USDC QMS 100

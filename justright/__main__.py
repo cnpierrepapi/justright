@@ -12,7 +12,7 @@ COLS = {"places": ("place", "kind", "room_usd", "cost_pct", "gas_usd", "just_rig
         "price_gaps": ("coin", "buy", "sell", "after_bridge_usd", "blocked"), "holding_cost_gaps": ("coin", "long_on", "short_on", "forecast_usd", "realistic_usd"), "pools": ("pool", "price_here", "fair_price", "off_by_pct", "usually_off_by_in_an_hour_pct", "next_reset_in_about_hours", "pool_usd", "just_right_buy_usd", "just_right_sell_usd", "your_buy_costs_pct", "note"),
         "buy_side": ("price", "usd", "average_price"), "sell_side": ("price", "usd", "average_price"), "quotes": ("size_usd", "buy_at", "sell_at", "room_buying_bps", "room_selling_bps"), "split": ("route", "share_pct"), "other_routes": ("route", "cost_bps"),
         "chains": ("chain", "swap_gas_usd", "buy_cost_bps", "bridge_in_usd", "best_usdc_rate_pct", "stage"), "earn": ("chain", "where", "pct_year", "usual", "size_usd", "note"), "borrow": ("chain", "where", "pct_year", "size_usd", "note"),
-        "rows": ("market", "venue", "chain", "coin", "kind", "all_together_usd", "middle_market_usd", "deepest_on", "day_volume_usd", "share_of_volume_pct", "open_positions_usd", "funding_pct_year", "average_day_usd", "share_pct", "second_half_against_first", "taker_fee_pct")}
+        "rows": ("place", "first", "last", "change_pct", "days_seen", "market", "venue", "chain", "coin", "kind", "all_together_usd", "middle_market_usd", "deepest_on", "day_volume_usd", "share_of_volume_pct", "open_positions_usd", "funding_pct_year", "average_day_usd", "share_pct", "second_half_against_first", "taker_fee_pct")}
 
 
 def show(out):

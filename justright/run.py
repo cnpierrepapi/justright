@@ -4,7 +4,7 @@ It listens on this machine only (127.0.0.1) and answers only callers that hold t
 While somebody keeps asking, it renews the markets before they run out, so answers are instant. When nobody is, it nearly sleeps:
 once an hour it writes the record, once a minute it checks the watches, and after ten quiet minutes it hands its memory back.
 """
-import contextlib, hmac, http.client, http.server, json, os, secrets, socket, subprocess, sys, threading, time, urllib.parse
+import contextlib, hmac, http.client, http.server, json, os, secrets, socketserver, subprocess, sys, threading, time, urllib.parse
 from . import __version__
 from .market import HOME, TTL
 
@@ -106,6 +106,11 @@ class Door(http.server.ThreadingHTTPServer):
         self.port, self.since, self.asked, self.tickets = self.server_address[1], time.time(), 0, {}
         self.talking = threading.Lock()
         self.names = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+
+    def server_bind(self):
+        """Python's own version also looks up this machine's network name, which can hang for half a minute on a Mac. We never use it."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
     def handle_error(self, request, client_address):
         pass                                    # a caller that hangs up early is not news
@@ -407,14 +412,16 @@ def start(extra=(), out=print):
     HOME.mkdir(parents=True, exist_ok=True)
     log = open(HOME / "run.log", "w", encoding="utf-8")
     how = dict(creationflags=0x00000008 | 0x08000000 | 0x00000200) if os.name == "nt" else dict(start_new_session=True)
-    subprocess.Popen([exe, *args, "run", *extra], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env={**os.environ, **env}, cwd=HOME, close_fds=True, **how)
-    for _ in range(60):
+    p = subprocess.Popen([exe, *args, "run", *extra], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env={**os.environ, **env}, cwd=HOME, close_fds=True, **how)
+    end = time.time() + 60
+    while time.time() < end and p.poll() is None:
         time.sleep(0.25)
         r = find()
         if r:
             out(f"Just Right is on (port {r.port}). It stays on until 'justright stop' or a restart of this machine.")
             return 0
-    out(f"It did not start. The reason should be in {HOME / 'run.log'}.")
+    said = (HOME / "run.log").read_text(encoding="utf-8", errors="replace").strip()
+    out("It " + ("stopped again at once" if p.poll() is not None else "is taking very long to start") + (": " + said[-600:] if said else f". There may be more in {HOME / 'run.log'}."))
     return 1
 
 
@@ -439,7 +446,8 @@ def status(out=print):
         out("It is not running. 'justright start' turns it on.")
         return 1
     s = r.call("/status")[1]
-    out(f"On for {s['up_seconds'] / 3600:.1f} hours (port {s['port']}, version {s['version']}). {s['questions']} questions answered, {s['watches']} live watches, {s['record_hours']} hourly readings in the record.")
+    n = lambda v, w, many="s": f"{v:,} {w}{'' if v == 1 else many}"
+    out(f"On for {s['up_seconds'] / 3600:.1f} hours (port {s['port']}, version {s['version']}). {n(s['questions'], 'question')} answered, {n(s['watches'], 'live watch', 'es')}, {n(s['record_hours'], 'hourly reading')} in the record.")
     if s["trouble"]:
         out(f"Last trouble: {s['trouble']}")
     return 0
