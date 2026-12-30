@@ -28,7 +28,7 @@ def check(out=print):
     except OSError as e:
         good = line(False, f"can save its diary in {HOME}", str(e)[:80])
     m = Market()
-    tests = {"Binance": src.CLOCK, "Hyperliquid": src.PERP["Hyperliquid"][0][0], "Bybit": src.PERP["Bybit"][0][0], "OKX": src.PERP["OKX"][0][0], "Lighter": src.PERP["Lighter"][0][0], "Kraken": src.SPOT["Kraken spot"][0][0], "Coinbase": src.SPOT["Coinbase spot"][0][0], "DefiLlama": src.LLAMA["chains"]}
+    tests = {"Binance futures": src.PERP["Binance"][0][0], "Binance spot": src.CLOCK, "Hyperliquid": src.PERP["Hyperliquid"][0][0], "Bybit": src.PERP["Bybit"][0][0], "OKX": src.PERP["OKX"][0][0], "Lighter": src.PERP["Lighter"][0][0], "Kraken": src.SPOT["Kraken spot"][0][0], "Coinbase": src.SPOT["Coinbase spot"][0][0], "DefiLlama": src.LLAMA["chains"]}
     up = []
     for n, u in tests.items():
         t0 = time.time()

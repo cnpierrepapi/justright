@@ -32,6 +32,9 @@ class Explore:
             if not pick:
                 raise Ask("I don't read that venue. I read: " + ", ".join(src.PERP) + ".")
             venues = pick
+            if gone := sorted(pick & set(self.m.g("prices").get("silent", []))):
+                if len(gone) == len(pick):
+                    raise Ask(f"{', '.join(gone)} did not answer this machine, so I can't say. It may be blocked where you are.")
         out = []
         for r in self.m.g("prices").get("all_perps", []):
             if kinds and self.m.kind(r) not in kinds or coins and r["coin"] not in coins or venues and r["venue"] not in venues:

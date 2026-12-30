@@ -188,7 +188,7 @@ class Market:
                 o = sp.get((r["venue"], r["coin"]))
                 if o is None or (r["vol"] or 0) > (o["vol"] or 0):
                     sp[(r["venue"], r["coin"])] = r
-        return dict(fair=fair, perps=by, all_perps=good, spots=sp, rate=rate, dropped=odd, feeds={n: at for n, _, at in res}, rows=len(perps) + len(spots))
+        return dict(fair=fair, perps=by, all_perps=good, spots=sp, rate=rate, dropped=odd, feeds={n: at for n, _, at in res}, silent=[n for n, rows, _ in res if not rows], rows=len(perps) + len(spots))
 
     @staticmethod
     def _fair(spots, perps, rate):
@@ -381,7 +381,7 @@ class Market:
 
     def coverage(self, c):
         """How much of what I meant to read I really read: (places read, places tried, names missing)."""
-        want = self.asked.get(c, set())
+        want = self.asked.get(c, set()) | set(self.g("prices").get("silent", []))        # an exchange that sent no price list was never asked for a book
         got = {v for v, k in self.g("books") if k == c}
         ch = {p["chain"] for p in self.reg["pools"] if c in (self.reg["tokens"][p["chain"]][p["t0"]][0], self.reg["tokens"][p["chain"]][p["t1"]][0])}
         back = {n for n in ch if self.g("pools").get("facts", {}).get(n)}

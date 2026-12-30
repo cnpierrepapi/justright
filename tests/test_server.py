@@ -15,6 +15,9 @@ class Fake:
         g = staticmethod(lambda n: {"fair": {"ETH": 1}})
         price = staticmethod(lambda c: 2000.0)
 
+    def name_gaps(self, name, args, out):
+        return out
+
     def where(self, asset, side="long", usd=1000, days=7, leverage=1, funds_on=None, only=None, live=False):
         if asset == "SLOW": time.sleep(.5)
         if asset == "BOOM": raise RuntimeError("secret path C:/x")

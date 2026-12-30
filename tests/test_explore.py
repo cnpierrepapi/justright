@@ -88,3 +88,20 @@ def test_tagged_names_are_the_same_company():
     assert r["coin"] == "TSLA" and r["sym"] == "TSLA_24_5"
     k = next(iter(src.p_krakenf([{"tickers": [dict(tag="perpetual", symbol="PF_TSLAXUSD", pair="TSLAx:USD", markPrice=385, fundingRate=.001, openInterest=1, volumeQuote=5)]}])))
     assert k["coin"] == "TSLA" and k["sym"] == "TSLAX"
+
+
+def test_blocked_venues_are_named_in_group_answers(a):
+    from justright.server import run
+    a.m.got["prices"]["silent"] = ["Bybit", "Paradex"]
+    a.m.got["prices"]["all_perps"] = [r for r in a.m.got["prices"]["all_perps"] if r["venue"] not in ("Bybit", "Paradex")]
+    assert run(a, "markets", {})["not_read"] == ["Bybit", "Paradex"]
+    assert run(a, "markets", dict(where="on_chain"))["not_read"] == ["Paradex"]
+    assert "Bybit" in run(a, "depth", dict(kinds=["stock"]))["warnings"][0]
+    with pytest.raises(Ask, match="Bybit did not answer this machine"):
+        run(a, "markets", dict(venues=["bybit"]))
+
+
+def test_group_answers_print_as_a_table(a):
+    from justright.__main__ import show
+    out = show(a.depth(["stock"]))
+    assert "all together usd" in out and "Lighter" in out.split("\n\n")[1]

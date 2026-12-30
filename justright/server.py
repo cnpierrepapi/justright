@@ -30,7 +30,7 @@ TOOLS = [
     ("size", "Too much or just right", "How big a trade each place can take before it costs too much, and what size suits your account.", dict(asset=COIN, side=S("Direction", enum=["buy", "sell", "long", "short"]), max_cost_pct=N("Most you will pay one way, in percent. Default 0.1"), usd=N("A size to check"), account_usd=N("Your whole account in dollars, to size the risk"), risk_pct=N("Most of the account you would lose in a 1-in-20 bad stretch, in percent. Default 2"), days=N("How long you expect to hold"), chains=ON, live=LIVE), ["asset"]),
     ("arbitrage", "Is there arbitrage", "Whether any price gap or holding-cost gap pays after every cost. Usually says no. Leave asset out to scan everything.", dict(asset=COIN, usd=N("Size in dollars. Default 5000"), days=N("Holding time for holding-cost gaps. Default 7"), live=LIVE), []),
     ("risk", "How risky is it", "How far a coin is likely to move, and the chance of being closed out at each leverage.", dict(asset=COIN, side=S("Direction", enum=["long", "short"]), days=N("Holding time in days. Default 7"), leverage=N("Leverage to check"), live=LIVE), ["asset"]),
-    ("mix", "How much of each", "The calmest mix of coins under a cap, from risk only, compared openly with an equal split and with just holding BTC. Can write the job in the yes/no puzzle format QMS miners solve.", dict(coins=dict(type="array", items=dict(type="string"), description="Tickers. Leave out for the whole basket"), method=S("How to build it", enum=["min_variance", "hrp", "inverse_risk", "min_cvar", "equal"]), max_each_pct=N("Most in one coin, in percent. Default 25"), usd=N("Dollars to split"), qubo=B("Also write the QMS puzzle"), pick=dict(type="integer", description="How many coins the puzzle should pick")), []),
+    ("mix", "How much of each", "The calmest mix of coins under a cap, from risk only, compared openly with an equal split and with just holding BTC. Can write the job in the yes/no puzzle format QMS miners solve.", dict(coins=dict(type="array", items=dict(type="string"), description="Tickers. Leave out for the whole basket"), method=S("How to build it", enum=["min_variance", "hrp", "inverse_risk", "min_cvar", "equal"]), max_each_pct=N("Most in one coin, in percent. Default 25, or more when there are fewer than 8 coins"), usd=N("Dollars to split"), qubo=B("Also write the QMS puzzle"), pick=dict(type="integer", description="How many coins the puzzle should pick")), []),
     ("qwap", "QWAP pools on QMS", "Prices, depth and the largest sensible trade for each known pool on QWAP, the exchange on the QMS testnet.", dict(usd=N("A size to check"), max_cost_pct=N("Most you will pay in percent. Default 1")), []),
     ("coin", "Everything on one coin", "Price, volume, open positions, holding costs, depth by chain, risk, lending rates, options and on-chain numbers for one coin.", dict(asset=COIN, live=LIVE), ["asset"]),
     ("rates", "Earn or borrow", "Best lending and borrowing rates for one coin across chains, with the 30-day average.", dict(asset=S("Ticker, for example USDC or ETH")), ["asset"]),
@@ -83,14 +83,14 @@ def run(answers, name, args):
     """One question, checked, answered. Raises Ask with a helpful message if the question is wrong."""
     args = check(name, args)
     if name != "ask":
-        return getattr(answers, name)(**args)
+        return answers.name_gaps(name, args, getattr(answers, name)(**args))
     answers.m.need("prices")
     known = answers.m.g("prices").get("fair", {})
     q, a, notes = parse(args["question"], known, answers.m.price)
     if not q:
         raise Ask((notes[0] + " " if notes else "") + "I can answer things like: 'which chain has the most USDC/USDT liquidity', 'where should I buy $5k of ETH', 'is $200k of LINK too much', 'any arbitrage', 'risk of 5x long SOL for a week', 'mix of BTC ETH SOL', 'QWAP pools'.")
     a = {k: v for k, v in a.items() if k in inspect.signature(getattr(answers, q)).parameters}
-    res = getattr(answers, q)(**a)
+    res = answers.name_gaps(q, a, getattr(answers, q)(**a))
     return dict(answer=res.pop("answer"), understood_as=dict(question=q, **a), assumed=notes, **res)
 
 

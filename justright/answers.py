@@ -79,6 +79,26 @@ class Answers(Explore):
             out["answer"] = f"INCOMPLETE: I could only read {got} of {tried} places, so a better one may be missing. Ask again in a minute. " + out["answer"]
         return out
 
+    READS = dict(where="futures spot", size="futures spot", arbitrage="futures spot", coin="futures spot", markets="futures", history="futures", depth="futures", swap="spot")
+
+    def name_gaps(self, name, args, out):
+        """Name the exchanges that sent nothing, next to the answer: one that is blocked here must never just vanish from the list."""
+        only, part, read = args.get("where") or args.get("only"), [str(x).lower() for x in args.get("venues") or [""]], {"depth": src.BOOKS, "history": src.CANDLES}.get(name)
+        use = "spot" if args.get("side") in ("buy", "sell") else self.READS.get(name, "")
+
+        def counts(v):
+            """Would this place have been part of the answer?"""
+            if v not in src.PERP and v not in src.SPOT:
+                return only not in ("futures", "exchange")          # a chain
+            own = v in src.ONCHAIN
+            return ("spot" if v in src.SPOT else "futures") in use and any(x in v.lower() for x in part) and (read is None or v in read) and {
+                "on_chain": own, "own_keys": own, "exchange": not own, "futures": v in src.PERP, "chain": False}.get(only, True)
+        gone = [v for v in dict.fromkeys([*self.m.g("prices").get("silent", []), *out.get("places_missing", [])]) if name in self.READS and counts(v)]
+        if gone:
+            out["not_read"] = gone
+            out["warnings"] = [*(out.get("warnings") or []), f"could not read {', '.join(gone[:8])}{' and others' if len(gone) > 8 else ''} from this machine, so this answer leaves {'them' if len(gone) > 1 else 'it'} out"]
+        return out
+
     def risk_model(self):
         self.m.need("history")
         return Risk(self.m.g("history"), self.m.clock())
@@ -669,7 +689,7 @@ class Answers(Explore):
         return out
 
     # ---------------------------------------------------------------- 5. the mix
-    def mix(self, coins=None, method="min_variance", max_each_pct=25, usd=None, qubo=False, pick=None):
+    def mix(self, coins=None, method="min_variance", max_each_pct=None, usd=None, qubo=False, pick=None):
         try:
             import numpy as np
         except ImportError:
@@ -678,7 +698,6 @@ class Answers(Explore):
         methods = {"min_variance": pf.min_variance, "hrp": pf.hrp, "inverse_risk": pf.inverse_vol, "min_cvar": pf.min_cvar, "equal": None}
         if method not in methods:
             raise Ask("method must be one of: " + ", ".join(methods))
-        cap = self._num(max_each_pct, "max_each_pct", 1, 100, 25) / 100
         usd = self._num(usd, "usd", 10, 1e9) if usd is not None else None
         self.m.need("prices", "history")
         H = self.m.g("history")
@@ -696,6 +715,8 @@ class Answers(Explore):
         have = [c for c in have if c not in short]
         if len(have) < 2:
             raise Ask("I need at least two coins with 90 days of history. My basket: " + ", ".join(src.BASKET))
+        # 25% is what the study used, on 20 coins. With a handful, that would force an equal split and call it a choice.
+        cap = self._num(max_each_pct, "max_each_pct", 1, 100) / 100 if max_each_pct is not None else max(0.25, min(1, 2 / len(have)))
         days = sorted(set.intersection(*(set(close[c]) for c in have)))[-121:]
         P = np.array([[close[c][d] for c in have] for d in days])
         X = P[1:] / P[:-1] - 1
@@ -711,12 +732,13 @@ class Answers(Explore):
         W = {have[i]: r(float(w[i]) * 100, 1) for i in order if w[i] > 0.002}
         btc = yr(np.eye(len(have))[have.index("BTC")]) if "BTC" in have else None
         cmpd = dict(this_mix=r(yr(w), 3), equal_split=r(yr(eq), 3), btc_only=r(btc, 3))
-        if btc and btc < yr(w):
-            text = f"This mix would swing about {yr(w):.0%} a year. Holding only BTC would be calmer ({btc:.0%}); an equal split wilder ({yr(eq):.0%})."
-        else:
-            text = f"This mix would swing about {yr(w):.0%} a year, against {yr(eq):.0%} for an equal split" + (f" and {btc:.0%} for only BTC." if btc else ".")
+        than = lambda x: "about the same" if abs(x - yr(w)) < 0.01 else f"calmer, {x:.0%}" if x < yr(w) else f"wilder, {x:.0%}"
+        text = f"This mix would swing about {yr(w):.0%} a year. An equal split: {than(yr(eq))}." + (f" Only BTC: {than(btc)}." if btc else "")
         T = MIX["table"]
         out = dict(answer=text, weights_pct=W, yearly_swings=cmpd, average_worst_1_in_20_day=dict(this_mix=r(tail(w), 4), equal_split=r(tail(eq), 4)), method=method, days_used=len(X), left_out=miss + short)
+        out["most_in_one_coin_pct"] = r(cap * 100, 1)
+        if cap * len(have) <= 1:
+            out["warnings"] = [f"a limit of {cap:.0%} each across {len(have)} coins leaves only an equal split, so nothing was chosen here"]
         if usd:
             out["dollars"] = {c: round(usd * x / 100) for c, x in W.items()}
         out["tested"] = dict(years=MIX["years"], note=f"Coins picked each month with only what was known then; {MIX['later_delisted']:.0%} of picks were later delisted. Costs charged.", columns=MIX["columns"], results={k: T[k] for k in ("min variance", "HRP", "min CVaR", "inverse risk", "equal split", "BTC only")})

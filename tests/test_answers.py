@@ -222,3 +222,29 @@ def test_rates_put_main_pools_first_and_ignore_impossible_ones(a):
     a.m.got["lending"] = [dict(x, chain="Base", where="aave-v3", supply=3.6, borrow=4.7, main=True), dict(x, chain="Solana", where="kamino-lend", supply=8.0, borrow=None, main=False), dict(x, chain="Ethereum", where="fluid-lending", supply=5.2, borrow=.9, main=True)]
     o = a.rates("USDC")
     assert "5.20%" in o["answer"] and "4.70% on aave-v3" in o["answer"] and "0.90" not in o["answer"] and "side market" in o["answer"]
+
+
+def test_a_blocked_exchange_is_named_and_never_just_vanishes(a):
+    """Seen on a machine in the US: Binance and Bybit refused, and the answer listed the rest as if that were everyone."""
+    from justright.server import run
+    a.m.got["prices"]["silent"] = ["Bybit", "OKX spot"]
+    o = run(a, "size", dict(asset="ETH", side="long"))
+    assert o["not_read"] == ["Bybit", "OKX spot"] and "could not read Bybit, OKX spot" in " ".join(o["warnings"]) and "Bybit" in o["places_missing"]
+    assert run(a, "where", dict(asset="ETH", side="long", usd=5000, only="futures"))["not_read"] == ["Bybit"]
+    assert run(a, "where", dict(asset="ETH", side="buy", usd=5000))["not_read"] == ["OKX spot"]        # futures can't be bought outright
+    assert "not_read" not in run(a, "where", dict(asset="ETH", side="long", usd=5000, only="own_keys"))
+    assert "not_read" not in run(a, "risk", dict(asset="ETH"))
+
+
+def test_many_silent_exchanges_make_it_incomplete(a):
+    a.m.got["prices"]["silent"] = ["Bybit", "OKX", "Gate"]
+    o = a.where("ETH", "long", 5000, 7)
+    assert not o["complete"] and o["answer"].startswith("INCOMPLETE")
+
+
+def test_a_small_mix_is_a_real_choice_and_says_so_when_it_is_not(a):
+    o = a.mix(["BTC", "ETH", "SOL"])
+    assert o["most_in_one_coin_pct"] == pytest.approx(66.7, abs=.1) and 50 < o["weights_pct"]["BTC"] < 62.4 and "warnings" not in o          # 62.4 by hand, before shrinking
+    assert "An equal split: wilder" in o["answer"]
+    o = a.mix(["BTC", "ETH", "SOL"], max_each_pct=25)
+    assert set(o["weights_pct"].values()) == {33.3} and "only an equal split" in o["warnings"][0] and "An equal split: about the same" in o["answer"]

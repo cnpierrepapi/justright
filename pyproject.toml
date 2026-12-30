@@ -17,7 +17,7 @@ Source = "https://github.com/cnpierrepapi/justright"
 justright = "justright.__main__:start"
 
 [tool.setuptools]
-packages = ["justright"]
+packages = ["justright", "justright.data"]
 
 [tool.setuptools.package-data]
-justright = ["data/*.json"]
+"justright.data" = ["*.json"]

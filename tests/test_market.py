@@ -99,3 +99,10 @@ def test_registry_is_sound():
         assert t[p["t0"]][0] != t[p["t1"]][0] and (p["kind"] in ("curve", "fluid") or int(p["t0"], 16) < int(p["t1"], 16))
         assert p["kind"] in ("v2", "v3", "v4", "v4hook", "curve", "fluid", "solidly") and len(p["id"]) == (66 if p["kind"].startswith("v4") else 42)
     assert len({(p["id"], p["chain"], p["t0"], p["t1"]) for p in m.reg["pools"]}) == len(m.reg["pools"])
+
+
+def test_exchanges_that_send_nothing_are_remembered():
+    m = Market(fetcher=Net(lambda u, b: None), clock=lambda: 1.8e9)
+    m.need("prices")
+    assert set(m.g("prices")["silent"]) == set(src.PERP) | set(src.SPOT)
+    assert set(src.PERP) <= set(m.coverage("ETH")[2])

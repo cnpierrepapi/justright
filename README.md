@@ -81,6 +81,6 @@ pip install numpy pytest
 python -m pytest
 ```
 
-There are 195 tests and none of them need a connection. They run on Linux, macOS and Windows on every push. A second workflow called `live` builds the single file and asks it real questions on all three.
+There are 201 tests and none of them need a connection. They run on Linux, macOS and Windows on every push. A second workflow called `live` builds the single file and asks it real questions on all three.
 
 To rerun the studies, download the history first (about 70 MB) with `python studies/download.py`, which lists its options.
