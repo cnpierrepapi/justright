@@ -1,0 +1,38 @@
+{
+ "{'N': 10}": {
+  "BTC only": 0.548,
+  "equal split": 0.748,
+  "HRP": 0.633,
+  "min variance": 0.601
+ },
+ "{'N': 40}": {
+  "BTC only": 0.548,
+  "equal split": 0.823,
+  "HRP": 0.691,
+  "min variance": 0.58
+ },
+ "{'look': 60}": {
+  "BTC only": 0.551,
+  "equal split": 0.807,
+  "HRP": 0.675,
+  "min variance": 0.606
+ },
+ "{'look': 240}": {
+  "BTC only": 0.523,
+  "equal split": 0.74,
+  "HRP": 0.619,
+  "min variance": 0.538
+ },
+ "{'every': 7}": {
+  "BTC only": 0.548,
+  "equal split": 0.802,
+  "HRP": 0.659,
+  "min variance": 0.576
+ },
+ "{'cap': 0.4}": {
+  "BTC only": 0.548,
+  "equal split": 0.795,
+  "HRP": 0.666,
+  "min variance": 0.572
+ }
+}
